@@ -1,12 +1,26 @@
-import amqp from "amqplib";
-import {clientWelcome, commandStatus, getInput, printClientHelp, printQuit} from "../internal/gamelogic/gamelogic.js";
-import {ArmyMovesPrefix, ExchangePerilDirect, ExchangePerilTopic, PauseKey} from "../internal/routing/routing.js";
+import amqp, {type ConfirmChannel} from "amqplib";
+import {
+  clientWelcome,
+  commandStatus,
+  getInput,
+  getMaliciousLog,
+  printClientHelp,
+  printQuit
+} from "../internal/gamelogic/gamelogic.js";
+import {
+  ArmyMovesPrefix,
+  ExchangePerilDirect,
+  ExchangePerilTopic, GameLogSlug,
+  PauseKey,
+  WarRecognitionsPrefix
+} from "../internal/routing/routing.js";
 import {SimpleQueueType, subscribeJSON} from "../internal/pubsub/consume.js";
 import {GameState} from "../internal/gamelogic/gamestate.js";
 import {commandSpawn} from "../internal/gamelogic/spawn.js";
 import {commandMove} from "../internal/gamelogic/move.js";
-import {handlerPause,handlerMove} from "./handlers.js"
-
+import {handlerMove, handlerPause, handlerWar} from "./handlers.js"
+import type {GameLog} from "../internal/gamelogic/logs.js";
+import {publishMsgPack} from "../internal/pubsub/publish.js";
 
 async function main() {
   console.log("Starting Peril client...");
@@ -21,12 +35,13 @@ async function main() {
 
     const queueName = `pause.${username}`
     const queueMove = `${ArmyMovesPrefix}.${username}`
+    const queueWar = `${WarRecognitionsPrefix}`
   // we no longer need to declare and bind here now
    // const result = await declareAndBind(conn,ExchangePerilDirect,queueName,PauseKey,SimpleQueueType.Transient)
 
     //console.log("Printing Result.....\n", result)
 
-    const movePublisherChannel =await  conn.createConfirmChannel()
+    const channel = await  conn.createConfirmChannel()
 
 
     const game = new GameState(username)
@@ -36,9 +51,9 @@ async function main() {
     await subscribeJSON(conn,ExchangePerilDirect,queueName,PauseKey,SimpleQueueType.Transient, handlerPause(game))
 
     //this handles subscription with peril_topic
-    await subscribeJSON(conn,ExchangePerilTopic,queueMove,`${ArmyMovesPrefix}.*`,SimpleQueueType.Transient,handlerMove(game))
+    await subscribeJSON(conn,ExchangePerilTopic,queueMove,`${ArmyMovesPrefix}.*`,SimpleQueueType.Transient,handlerMove(game,channel))
 
-
+    await subscribeJSON(conn,ExchangePerilTopic, queueWar,`${WarRecognitionsPrefix}.*`,SimpleQueueType.Durable, handlerWar(game,channel))
 
 
     while(true)
@@ -65,7 +80,7 @@ async function main() {
       {
         try {
           const moveData = commandMove(game,userInput)
-          movePublisherChannel.publish(ExchangePerilTopic,queueMove,Buffer.from(JSON.stringify(moveData)),{contentType:"application/json"})
+          channel.publish(ExchangePerilTopic,queueMove,Buffer.from(JSON.stringify(moveData)),{contentType:"application/json"})
           console.log("Moved Successfully...")
 
 
@@ -92,6 +107,22 @@ async function main() {
 
       else if(userInput[0] === "spam")
       {
+        let spamAmount :string | undefined | number = userInput[1]
+
+        if (spamAmount === undefined)
+        {
+          console.log("Please enter a number of moves to spam")
+          continue
+        }
+
+        spamAmount = parseInt(spamAmount)
+
+        for (let i = 0; i < spamAmount; i++)
+        {
+          let log = getMaliciousLog()
+          await publishMsgPack(channel,`${ExchangePerilTopic}`, `${GameLogSlug}.${game.getUsername()}`,log)
+        }
+
         console.log("Spamming... not allowed")
       }
 
@@ -115,3 +146,17 @@ main().catch((err) => {
   console.error("Fatal error:", err);
   process.exit(1);
 });
+
+
+export async function publishGameLog(channel:ConfirmChannel, username:string, message:string)
+{
+  const gameLog:GameLog = {
+    username:username,
+    message:message,
+    currentTime:new Date(),
+  }
+
+  await publishMsgPack(channel,ExchangePerilTopic,`${GameLogSlug}.${username}`,gameLog)
+
+
+}

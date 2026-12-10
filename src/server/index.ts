@@ -1,10 +1,13 @@
 import amqp from "amqplib";
-import {ExchangePerilDirect} from "../internal/routing/routing.js";
-import {PauseKey} from "../internal/routing/routing.js";
-import {GameState, type PlayingState} from "../internal/gamelogic/gamestate.js";
-import {GameLogSlug} from "../internal/routing/routing.js";
+import {ExchangePerilDirect, ExchangePerilTopic, GameLogSlug, PauseKey} from "../internal/routing/routing.js";
+import {type PlayingState} from "../internal/gamelogic/gamestate.js";
 import {publishJSON} from "../internal/pubsub/publish.js";
 import {getInput, printServerHelp} from "../internal/gamelogic/gamelogic.js";
+import {SimpleQueueType, subscribeMsgPack} from "../internal/pubsub/consume.js";
+import {handlerLogs} from "./handlers.js"
+
+import {writeLog} from "../internal/gamelogic/logs.js";
+
 async function main() {
   console.log("Starting Peril server...");
 
@@ -14,8 +17,17 @@ async function main() {
 
   const channel = await  conn.createConfirmChannel()
 
-  const queuePeril = await channel.assertQueue(GameLogSlug,{durable:true})
-  await channel.bindQueue(queuePeril.queue,ExchangePerilDirect,`${GameLogSlug}.*`)
+  //const queuePeril = await channel.assertQueue(GameLogSlug,{durable:true})
+
+  //await channel.bindQueue(queuePeril.queue,ExchangePerilTopic,`${GameLogSlug}.*`)
+  await subscribeMsgPack(conn,`${ExchangePerilTopic}`,`${GameLogSlug}`,`${GameLogSlug}.*`,SimpleQueueType.Durable,handlerLogs)
+
+  // Used to run the server from a non-interactive source, like the multiserver.sh file
+if (!process.stdin.isTTY) {
+  console.log("Non-interactive mode: skipping command input.");
+  return;
+}
+
   printServerHelp()
 
   while(true)
@@ -52,16 +64,6 @@ async function main() {
 
   }
 
-
-
-
-  console.log("Connected to RabbitMQ");
-
-  process.on('SIGINT', () => {
-    conn.close()
-    console.log("Connection closed, shutting down...")
-    process.exit(0)
-  })
 }
 
 main().catch((err) => {
